@@ -1,0 +1,368 @@
+package com.example.mimiwidget
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.graphics.PixelFormat
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.SystemClock
+import android.provider.Settings
+import android.view.Gravity
+import android.view.WindowManager
+
+class OverlayMascotService : Service() {
+    private var windowManager: WindowManager? = null
+    private var mascotView: FloatingMascotView? = null
+    private var surpriseLevel = 0f
+    private var lastSpeedKmh: Float? = null
+    private var lastSpeedSampleAt = 0L
+    private var previousLocation: Location? = null
+    private var locationManager: LocationManager? = null
+    private var locationListener: LocationListener? = null
+    private var mockSpeedTestRunning = false
+    private val handler = Handler(Looper.getMainLooper())
+    private val mockTasks = mutableListOf<Runnable>()
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (intent?.action == ACTION_SET_SURPRISE_LEVEL) {
+            surpriseLevel = intent.getFloatExtra(EXTRA_SURPRISE_LEVEL, 0f).coerceIn(0f, 1f)
+        }
+        if (intent?.action == ACTION_SET_SPEED_SAMPLE) {
+            cancelMockSpeedTest()
+            intent.getFloatExtra(EXTRA_SPEED_KMH, 0f).coerceAtLeast(0f).let(::applySpeedSample)
+        }
+        if (intent?.action == ACTION_RUN_MOCK_SPEED_TEST) {
+            runMockSpeedTest()
+        }
+        if (!Settings.canDrawOverlays(this)) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        val notification = buildNotification()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val serviceTypes = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or
+                if (hasFineLocationPermission()) ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else 0
+            startForeground(NOTIFICATION_ID, notification, serviceTypes)
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && hasFineLocationPermission()) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+        showMascot()
+        mascotView?.setSurpriseLevel(surpriseLevel)
+        if (!mockSpeedTestRunning) startLocationTracking()
+        return START_STICKY
+    }
+
+    private fun hasFineLocationPermission() =
+        checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+    private fun startLocationTracking() {
+        if (locationListener != null || !hasFineLocationPermission()) return
+
+        val manager = getSystemService(LOCATION_SERVICE) as LocationManager
+        val provider = LocationManager.GPS_PROVIDER
+        if (provider !in manager.allProviders ||
+            !runCatching { manager.isProviderEnabled(provider) }.getOrDefault(false)
+        ) return
+
+        val listener = object : LocationListener {
+            override fun onLocationChanged(location: Location) {
+                handleLocation(location)
+            }
+
+            override fun onProviderEnabled(provider: String) = Unit
+
+            override fun onProviderDisabled(provider: String) {
+                previousLocation = null
+                lastSpeedKmh = null
+                lastSpeedSampleAt = 0L
+                surpriseLevel = 0f
+                mascotView?.setSurpriseLevel(0f)
+            }
+
+            @Deprecated("Deprecated in Android")
+            override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) = Unit
+        }
+
+        locationManager = manager
+        locationListener = listener
+        try {
+            manager.requestLocationUpdates(
+                provider,
+                LOCATION_INTERVAL_MILLIS,
+                0f,
+                listener,
+                Looper.getMainLooper()
+            )
+        } catch (_: SecurityException) {
+            locationListener = null
+            locationManager = null
+        }
+    }
+
+    private fun handleLocation(location: Location) {
+        if (location.hasAccuracy() && location.accuracy > MAX_LOCATION_ACCURACY_METERS) return
+
+        val previous = previousLocation
+        val speedMetersPerSecond = when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && location.hasSpeed() -> location.speed
+            previous != null -> {
+                val elapsedSeconds =
+                    (location.elapsedRealtimeNanos - previous.elapsedRealtimeNanos) / 1_000_000_000f
+                if (elapsedSeconds in MIN_LOCATION_INTERVAL_SECONDS..MAX_LOCATION_INTERVAL_SECONDS) {
+                    previous.distanceTo(location) / elapsedSeconds
+                } else {
+                    null
+                }
+            }
+            else -> null
+        }
+        previousLocation = Location(location)
+
+        if (speedMetersPerSecond != null && speedMetersPerSecond.isFinite()) {
+            applySpeedSample(speedMetersPerSecond.coerceAtLeast(0f) * METERS_PER_SECOND_TO_KMH)
+        }
+    }
+
+    private fun stopLocationTracking() {
+        val manager = locationManager
+        val listener = locationListener
+        if (manager != null && listener != null) {
+            runCatching { manager.removeUpdates(listener) }
+        }
+        locationManager = null
+        locationListener = null
+        previousLocation = null
+    }
+
+    private fun applySpeedSample(speedKmh: Float) {
+        val now = SystemClock.elapsedRealtime()
+        val previousSpeed = lastSpeedKmh
+        val elapsedSeconds = (now - lastSpeedSampleAt) / 1_000f
+        val acceleration = if (previousSpeed != null && elapsedSeconds > 0f) {
+            ((speedKmh - previousSpeed) / 3.6f) / elapsedSeconds
+        } else {
+            0f
+        }
+
+        lastSpeedKmh = speedKmh
+        lastSpeedSampleAt = now
+        surpriseLevel = accelerationToSurprise(acceleration)
+        mascotView?.setSurpriseLevel(surpriseLevel)
+    }
+
+    private fun runMockSpeedTest() {
+        cancelMockSpeedTest()
+        mockSpeedTestRunning = true
+        stopLocationTracking()
+        lastSpeedKmh = null
+        lastSpeedSampleAt = 0L
+        previousLocation = null
+
+        val samples = listOf(
+            0L to 0f,
+            1_000L to 0f,
+            2_000L to 5f,
+            3_000L to 15f,
+            4_000L to 30f,
+            5_000L to 40f,
+            7_000L to 40f,
+            8_000L to 20f,
+            9_000L to 0f
+        )
+        samples.forEachIndexed { index, (delay, speedKmh) ->
+            val task = Runnable {
+                applySpeedSample(speedKmh)
+                if (index == samples.lastIndex) finishMockSpeedTest()
+            }
+            mockTasks += task
+            handler.postDelayed(task, delay)
+        }
+    }
+
+    private fun finishMockSpeedTest() {
+        mockTasks.clear()
+        mockSpeedTestRunning = false
+        lastSpeedKmh = null
+        lastSpeedSampleAt = 0L
+        surpriseLevel = 0f
+        mascotView?.setSurpriseLevel(0f)
+        startLocationTracking()
+    }
+
+    private fun cancelMockSpeedTest() {
+        mockTasks.forEach { handler.removeCallbacks(it) }
+        mockTasks.clear()
+        mockSpeedTestRunning = false
+    }
+
+    private fun accelerationToSurprise(accelerationMetersPerSecondSquared: Float): Float {
+        val positiveAcceleration = accelerationMetersPerSecondSquared.coerceAtLeast(0f)
+        return (
+            (positiveAcceleration - SHARP_ACCELERATION_THRESHOLD_MPS2) /
+                (MAX_SURPRISE_ACCELERATION_MPS2 - SHARP_ACCELERATION_THRESHOLD_MPS2)
+            ).coerceIn(0f, 1f)
+    }
+
+    private fun showMascot() {
+        if (mascotView != null) return
+
+        val density = resources.displayMetrics.density
+        val size = (300f * density).toInt()
+        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
+        val params = WindowManager.LayoutParams(
+            size,
+            size,
+            type,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = (resources.displayMetrics.widthPixels - size - 24f * density).toInt().coerceAtLeast(0)
+            y = (120f * density).toInt()
+        }
+
+        windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        mascotView = FloatingMascotView(
+            this,
+            moveWindow = { x, y ->
+                mascotView?.let { view ->
+                    runCatching {
+                        params.x = x
+                        params.y = y
+                        windowManager?.updateViewLayout(view, params)
+                    }
+                }
+            },
+            closeMascot = { stopSelf() }
+        ).also { view ->
+            view.setWindowLayoutParams(params)
+            windowManager?.addView(view, params)
+        }
+    }
+
+    private fun buildNotification(): Notification {
+        val manager = getSystemService(NotificationManager::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            manager.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL_ID,
+                    getString(R.string.overlay_channel_name),
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = getString(R.string.overlay_channel_description)
+                    setShowBadge(false)
+                }
+            )
+        }
+
+        val stopIntent = Intent(this, OverlayMascotService::class.java).setAction(ACTION_STOP)
+        val stopPendingIntent = PendingIntent.getService(
+            this,
+            1,
+            stopIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, CHANNEL_ID)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }
+        val testIntent = Intent(this, OverlayMascotService::class.java)
+            .setAction(ACTION_RUN_MOCK_SPEED_TEST)
+        val testPendingIntent = PendingIntent.getService(
+            this,
+            2,
+            testIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return builder
+            .setSmallIcon(android.R.drawable.ic_menu_view)
+            .setContentTitle(getString(R.string.overlay_notification_title))
+            .setContentText(getString(R.string.overlay_notification_text))
+            .setCategory(Notification.CATEGORY_SERVICE)
+            .setOngoing(true)
+            .addAction(
+                Notification.Action.Builder(
+                    android.R.drawable.ic_media_play,
+                    getString(R.string.overlay_mock_test_action),
+                    testPendingIntent
+                ).build()
+            )
+            .addAction(
+                Notification.Action.Builder(
+                    android.R.drawable.ic_menu_close_clear_cancel,
+                    getString(R.string.overlay_stop_action),
+                    stopPendingIntent
+                ).build()
+            )
+            .build()
+    }
+
+    override fun onDestroy() {
+        cancelMockSpeedTest()
+        stopLocationTracking()
+        mascotView?.let { view ->
+            runCatching { windowManager?.removeView(view) }
+        }
+        mascotView = null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } else {
+            @Suppress("DEPRECATION")
+            stopForeground(true)
+        }
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_STOP = "com.example.mimiwidget.action.STOP_OVERLAY"
+        const val ACTION_SET_SURPRISE_LEVEL = "com.example.mimiwidget.action.SET_SURPRISE_LEVEL"
+        const val EXTRA_SURPRISE_LEVEL = "surprise_level"
+        const val ACTION_SET_SPEED_SAMPLE = "com.example.mimiwidget.action.SET_SPEED_SAMPLE"
+        const val EXTRA_SPEED_KMH = "speed_kmh"
+        const val ACTION_RUN_MOCK_SPEED_TEST = "com.example.mimiwidget.action.RUN_MOCK_SPEED_TEST"
+        private const val CHANNEL_ID = "mimi_overlay"
+        private const val NOTIFICATION_ID = 42
+        private const val LOCATION_INTERVAL_MILLIS = 1_000L
+        private const val MAX_LOCATION_ACCURACY_METERS = 35f
+        private const val MIN_LOCATION_INTERVAL_SECONDS = 0.25f
+        private const val MAX_LOCATION_INTERVAL_SECONDS = 10f
+        private const val METERS_PER_SECOND_TO_KMH = 3.6f
+        private const val SHARP_ACCELERATION_THRESHOLD_MPS2 = 0.5f
+        private const val MAX_SURPRISE_ACCELERATION_MPS2 = 2.5f
+    }
+}

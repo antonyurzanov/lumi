@@ -1,0 +1,12 @@
+<resources>
+    <string name="app_name">Луми</string>
+    <string name="welcome_message">Добавь виджет «Луми» на главный экран.\n\nОн показывает статичную мини-версию маскота.</string>
+    <string name="character_description">Луми — квадратный маскот без зрачков</string>
+    <string name="widget_description">Луми — автомобильный маскот, который меняет выражение глаз</string>
+    <string name="overlay_channel_name">Луми поверх приложений</string>
+    <string name="overlay_channel_description">Уведомление нужно, чтобы маскот оставался на экране.</string>
+    <string name="overlay_notification_title">Луми активна</string>
+    <string name="overlay_notification_text">GPS-ускорение меняет выражение; тест доступен в уведомлении.</string>
+    <string name="overlay_stop_action">Остановить</string>
+    <string name="overlay_mock_test_action">Тест разгона</string>
+</resources>
