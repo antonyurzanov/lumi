@@ -34,7 +34,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.example.mimiwidget"
+        applicationId = "io.github.antonyurzanov.lumi"
         minSdk = 23
         targetSdk = 35
         versionCode = 1
