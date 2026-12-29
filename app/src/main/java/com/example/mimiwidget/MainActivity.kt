@@ -26,6 +26,7 @@ import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
     private var runMockSpeedTest = false
@@ -34,8 +35,25 @@ class MainActivity : Activity() {
     private lateinit var sizeSeekBar: SeekBar
     private lateinit var startButton: Button
     private lateinit var stopButton: Button
+    private lateinit var updateStatus: TextView
+    private lateinit var checkUpdatesButton: Button
+    private lateinit var openReleaseButton: Button
     private var selectedSizeDp = OverlayMascotService.DEFAULT_SIZE_DP
     private var selectedTheme = CharacterTheme.DARK
+    private var releasePageUrl: String? = null
+    private var updateCheckGeneration = 0
+    private val installedVersionName by lazy {
+        @Suppress("DEPRECATION")
+        val packageInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            packageManager.getPackageInfo(
+                packageName,
+                PackageManager.PackageInfoFlags.of(0)
+            )
+        } else {
+            packageManager.getPackageInfo(packageName, 0)
+        }
+        packageInfo.versionName ?: getString(R.string.control_version_unknown)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -47,6 +65,7 @@ class MainActivity : Activity() {
         selectedTheme = CharacterTheme.fromPreference(this)
         setContentView(createControlPanel())
         updateServiceStatus()
+        checkForUpdates()
         if (runMockSpeedTest) continueStartup()
     }
 
@@ -197,8 +216,66 @@ class MainActivity : Activity() {
             layoutParams = params
         })
 
+        panel.addView(textView(R.string.control_updates_title, 20f, true).apply {
+            setPadding(0, dp(28), 0, dp(4))
+        })
+        panel.addView(textView(R.string.control_app_version, 16f, false).apply {
+            text = getString(R.string.control_app_version, installedVersionName)
+        })
+        updateStatus = textView(R.string.control_update_available, 16f, false).apply {
+            visibility = View.GONE
+            setPadding(0, dp(4), 0, 0)
+        }
+        panel.addView(updateStatus)
+        checkUpdatesButton = Button(this).apply {
+            setText(R.string.control_check_updates)
+            setOnClickListener { checkForUpdates() }
+        }
+        panel.addView(checkUpdatesButton)
+        openReleaseButton = Button(this).apply {
+            setText(R.string.control_open_release)
+            visibility = View.GONE
+            setOnClickListener {
+                releasePageUrl?.let { url ->
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                }
+            }
+        }
+        panel.addView(openReleaseButton)
+
         updateSizeLabel()
         return scrollView
+    }
+
+    private fun checkForUpdates() {
+        val requestGeneration = ++updateCheckGeneration
+        releasePageUrl = null
+        updateStatus.visibility = View.GONE
+        openReleaseButton.visibility = View.GONE
+        checkUpdatesButton.isEnabled = false
+
+        UPDATE_EXECUTOR.execute {
+            val result = runCatching {
+                GitHubReleaseChecker.check(installedVersionName)
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed || requestGeneration != updateCheckGeneration) {
+                    return@runOnUiThread
+                }
+                checkUpdatesButton.isEnabled = true
+                result.onSuccess { update ->
+                    if (update.isNewer) {
+                        updateStatus.text = getString(
+                            R.string.control_update_available,
+                            update.latestVersion
+                        )
+                        updateStatus.visibility = View.VISIBLE
+                        releasePageUrl = update.releasePageUrl
+                        openReleaseButton.visibility = View.VISIBLE
+                    }
+                }
+            }
+        }
     }
 
     private fun textView(textRes: Int, textSize: Float, bold: Boolean) =
@@ -536,6 +613,7 @@ class MainActivity : Activity() {
     }
 
     companion object {
+        private val UPDATE_EXECUTOR = Executors.newSingleThreadExecutor()
         private const val LOCATION_PERMISSION_REQUEST = 1000
         private const val OVERLAY_PERMISSION_REQUEST = 1001
         private const val USAGE_ACCESS_REQUEST = 1002

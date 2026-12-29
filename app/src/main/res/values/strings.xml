@@ -44,4 +44,10 @@
     <string name="control_position_description">Перетащи Луми на рабочем столе — новое положение сохранится автоматически.</string>
     <string name="control_reset_position">Вернуть в угол</string>
     <string name="control_position_reset">Положение сброшено</string>
+    <string name="control_updates_title">Обновления</string>
+    <string name="control_app_version">Версия приложения: %1$s</string>
+    <string name="control_version_unknown">неизвестна</string>
+    <string name="control_check_updates">Проверить ещё раз</string>
+    <string name="control_update_available">Доступно обновление: %1$s</string>
+    <string name="control_open_release">Открыть страницу релиза</string>
 </resources>
