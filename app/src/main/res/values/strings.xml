@@ -9,4 +9,11 @@
     <string name="overlay_notification_text">GPS-ускорение меняет выражение; тест доступен в уведомлении.</string>
     <string name="overlay_stop_action">Остановить</string>
     <string name="overlay_mock_test_action">Тест разгона</string>
+    <string name="overlay_permission_unavailable_title">ГУ не показывает экран разрешения</string>
+    <string name="overlay_permission_unavailable_message">Эта прошивка не открывает системный экран «Поверх других приложений». Подключи ГУ к ADB и выполни команду:\n\n%1$s\n\nЗатем нажми «Проверить ещё раз». Геолокация запрашивается отдельно и нужна только для реакции на ускорение.</string>
+    <string name="overlay_permission_copy_command">Скопировать ADB-команду</string>
+    <string name="overlay_permission_command_copied">ADB-команда скопирована</string>
+    <string name="overlay_permission_check_again">Проверить ещё раз</string>
+    <string name="overlay_permission_still_missing">Разрешение пока не выдано.</string>
+    <string name="overlay_permission_close">Закрыть</string>
 </resources>

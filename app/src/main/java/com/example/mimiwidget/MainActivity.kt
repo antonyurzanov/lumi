@@ -1,13 +1,19 @@
 package com.example.mimiwidget
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.Manifest
+import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.pm.PackageManager
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.os.Build
+import android.os.Process
 import android.provider.Settings
+import android.widget.Toast
 
 class MainActivity : Activity() {
     private var runMockSpeedTest = false
@@ -20,21 +26,73 @@ class MainActivity : Activity() {
 
     private fun continueStartup() {
         if (!Settings.canDrawOverlays(this)) {
-            val permissionIntent = Intent(
-                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                Uri.parse("package:$packageName")
-            )
-            startActivityForResult(permissionIntent, OVERLAY_PERMISSION_REQUEST)
+            requestOverlayPermission()
             return
         }
         if (!hasLocationPermission()) {
-            requestPermissions(
-                arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
-                LOCATION_PERMISSION_REQUEST
-            )
+            try {
+                requestPermissions(
+                    arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
+                    LOCATION_PERMISSION_REQUEST
+                )
+            } catch (_: ActivityNotFoundException) {
+                // GPS is optional; custom head-unit permission controllers may be unavailable.
+                startMascotOverlay()
+            } catch (_: SecurityException) {
+                // GPS is optional; custom head-unit permission controllers may be unavailable.
+                startMascotOverlay()
+            }
             return
         }
         startMascotOverlay()
+    }
+
+    private fun requestOverlayPermission() {
+        val permissionIntent = Intent(
+            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            Uri.parse("package:$packageName")
+        )
+        try {
+            startActivityForResult(permissionIntent, OVERLAY_PERMISSION_REQUEST)
+        } catch (_: ActivityNotFoundException) {
+            showOverlayPermissionHelp()
+        } catch (_: SecurityException) {
+            showOverlayPermissionHelp()
+        }
+    }
+
+    private fun showOverlayPermissionHelp() {
+        // Android assigns each user a UID range of 100,000.
+        val androidUserId = Process.myUid() / 100_000
+        val command =
+            "adb shell appops set --user $androidUserId $packageName SYSTEM_ALERT_WINDOW allow"
+        AlertDialog.Builder(this)
+            .setTitle(R.string.overlay_permission_unavailable_title)
+            .setMessage(getString(R.string.overlay_permission_unavailable_message, command))
+            .setNeutralButton(R.string.overlay_permission_copy_command) { _, _ ->
+                val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText("Lumi ADB command", command))
+                Toast.makeText(
+                    this,
+                    R.string.overlay_permission_command_copied,
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+            .setPositiveButton(R.string.overlay_permission_check_again) { _, _ ->
+                if (Settings.canDrawOverlays(this)) {
+                    continueStartup()
+                } else {
+                    Toast.makeText(
+                        this,
+                        R.string.overlay_permission_still_missing,
+                        Toast.LENGTH_LONG
+                    ).show()
+                    showOverlayPermissionHelp()
+                }
+            }
+            .setNegativeButton(R.string.overlay_permission_close) { _, _ -> finish() }
+            .setOnCancelListener { finish() }
+            .show()
     }
 
     private fun hasLocationPermission() =
@@ -60,7 +118,7 @@ class MainActivity : Activity() {
         if (Settings.canDrawOverlays(this)) {
             continueStartup()
         } else {
-            finish()
+            showOverlayPermissionHelp()
         }
     }
 
