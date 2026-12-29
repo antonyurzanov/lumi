@@ -28,4 +28,20 @@
     <string name="location_permission_check_again">Проверить ещё раз</string>
     <string name="location_permission_continue_without_gps">Продолжить без GPS</string>
     <string name="location_permission_settings_unavailable">Настройки приложения недоступны. Луми продолжит работать без GPS.</string>
+    <string name="control_panel_title">Луми</string>
+    <string name="control_panel_description">Управляй персонажем на рабочем столе. На других экранах он скрыт.</string>
+    <string name="control_service_running">Маскот запущен</string>
+    <string name="control_service_stopped">Маскот остановлен</string>
+    <string name="control_start">Запустить</string>
+    <string name="control_stop">Остановить</string>
+    <string name="control_size_title">Размер</string>
+    <string name="control_size_value">%1$d dp</string>
+    <string name="control_theme_title">Тема маскота</string>
+    <string name="control_theme_dark">Тёмная</string>
+    <string name="control_theme_light">Светлая</string>
+    <string name="control_theme_automatic">Автоматически (как в системе)</string>
+    <string name="control_position_title">Положение</string>
+    <string name="control_position_description">Перетащи Луми на рабочем столе — новое положение сохранится автоматически.</string>
+    <string name="control_reset_position">Вернуть в угол</string>
+    <string name="control_position_reset">Положение сброшено</string>
 </resources>

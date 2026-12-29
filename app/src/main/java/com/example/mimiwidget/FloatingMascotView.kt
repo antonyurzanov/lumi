@@ -1,8 +1,10 @@
 package com.example.mimiwidget
 
 import android.content.Context
+import android.animation.ValueAnimator
 import android.graphics.Canvas
 import android.os.SystemClock
+import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -15,7 +17,9 @@ import kotlin.random.Random
 class FloatingMascotView(
     context: Context,
     private val moveWindow: (Int, Int) -> Unit,
-    private val closeMascot: () -> Unit
+    private val persistWindowPosition: (Int, Int) -> Unit,
+    private val closeMascot: () -> Unit,
+    initialTheme: CharacterTheme = CharacterTheme.DARK
 ) : View(context) {
     private val random = Random(SystemClock.uptimeMillis())
     private val density = resources.displayMetrics.density
@@ -42,6 +46,8 @@ class FloatingMascotView(
     private var gazeStartedAt = 0L
     private var nextGazeAt = 0L
     private var startedAt = 0L
+    private var themeProgress = initialTheme.lightProgress(context)
+    private var themeAnimator: ValueAnimator? = null
 
     private var downRawX = 0f
     private var downRawY = 0f
@@ -63,6 +69,21 @@ class FloatingMascotView(
     fun setSurpriseLevel(level: Float) {
         targetSurpriseLevel = level.coerceIn(0f, 1f)
         invalidate()
+    }
+
+    fun setTheme(theme: CharacterTheme) {
+        val target = theme.lightProgress(context)
+        if (target == themeProgress) return
+        themeAnimator?.cancel()
+        themeAnimator = ValueAnimator.ofFloat(themeProgress, target).apply {
+            duration = THEME_TRANSITION_MILLIS
+            interpolator = AccelerateDecelerateInterpolator()
+            addUpdateListener {
+                themeProgress = it.animatedValue as Float
+                invalidate()
+            }
+            start()
+        }
     }
 
     override fun onAttachedToWindow() {
@@ -95,7 +116,8 @@ class FloatingMascotView(
             reflectionPhase = (now - startedAt) / 1_000f,
             surpriseLevel = maxOf(surpriseLevel, tapReactionLevel),
             winkLeft = if (winkEyeLeft) currentWink(now) else 0f,
-            winkRight = if (winkEyeLeft) 0f else currentWink(now)
+            winkRight = if (winkEyeLeft) 0f else currentWink(now),
+            themeProgress = themeProgress
         )
         canvas.restore()
 
@@ -209,11 +231,20 @@ class FloatingMascotView(
                     } else {
                         performClick()
                     }
+                } else {
+                    windowLayoutParams?.let {
+                        persistWindowPosition(it.x, it.y)
+                    }
                 }
                 return true
             }
 
-            MotionEvent.ACTION_CANCEL -> return true
+            MotionEvent.ACTION_CANCEL -> {
+                if (dragged) {
+                    windowLayoutParams?.let { persistWindowPosition(it.x, it.y) }
+                }
+                return true
+            }
         }
         return super.onTouchEvent(event)
     }
@@ -229,8 +260,15 @@ class FloatingMascotView(
         return true
     }
 
+    override fun onDetachedFromWindow() {
+        themeAnimator?.cancel()
+        themeAnimator = null
+        super.onDetachedFromWindow()
+    }
+
     private companion object {
         const val GAZE_TRANSITION_MILLIS = 550L
         const val WINK_DURATION_MILLIS = 420L
+        const val THEME_TRANSITION_MILLIS = 600L
     }
 }

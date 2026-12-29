@@ -51,6 +51,18 @@ class MimiWidgetProvider : AppWidgetProvider() {
         const val KEY_MOOD = "mood_index"
         const val INTERVAL_MILLIS = 60_000L
 
+        fun refreshWidgets(context: Context) {
+            val manager = AppWidgetManager.getInstance(context)
+            val ids = manager.getAppWidgetIds(
+                ComponentName(context, MimiWidgetProvider::class.java)
+            )
+            val mood = Mood.fromIndex(
+                context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .getInt(KEY_MOOD, 0)
+            )
+            ids.forEach { updateWidget(context, manager, it, mood) }
+        }
+
         fun scheduleTicks(context: Context) {
             val manager = AppWidgetManager.getInstance(context)
             val ids = manager.getAppWidgetIds(ComponentName(context, MimiWidgetProvider::class.java))

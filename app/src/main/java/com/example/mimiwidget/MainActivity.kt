@@ -1,6 +1,7 @@
 package com.example.mimiwidget
 
 import android.app.Activity
+import android.app.ActivityManager
 import android.app.AppOpsManager
 import android.app.AlertDialog
 import android.Manifest
@@ -14,15 +15,281 @@ import android.os.Bundle
 import android.os.Build
 import android.os.Process
 import android.provider.Settings
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
+import android.widget.ScrollView
+import android.widget.SeekBar
+import android.widget.TextView
 import android.widget.Toast
 
 class MainActivity : Activity() {
     private var runMockSpeedTest = false
+    private lateinit var serviceStatus: TextView
+    private lateinit var sizeLabel: TextView
+    private lateinit var sizeSeekBar: SeekBar
+    private lateinit var startButton: Button
+    private lateinit var stopButton: Button
+    private var selectedSizeDp = OverlayMascotService.DEFAULT_SIZE_DP
+    private var selectedTheme = CharacterTheme.DARK
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         runMockSpeedTest = intent.getBooleanExtra(EXTRA_RUN_MOCK_SPEED_TEST, false)
-        continueStartup()
+        selectedSizeDp = settingsPreferences().getInt(
+            OverlayMascotService.KEY_SIZE_DP,
+            OverlayMascotService.DEFAULT_SIZE_DP
+        ).coerceIn(OverlayMascotService.MIN_SIZE_DP, OverlayMascotService.MAX_SIZE_DP)
+        selectedTheme = CharacterTheme.fromPreference(this)
+        setContentView(createControlPanel())
+        updateServiceStatus()
+        if (runMockSpeedTest) continueStartup()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::serviceStatus.isInitialized) updateServiceStatus()
+    }
+
+    private fun createControlPanel(): View {
+        val scrollView = ScrollView(this).apply {
+            isFillViewport = true
+        }
+        val outer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(24), dp(24), dp(24), dp(24))
+        }
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val panelWidth = minOf(dp(640), resources.displayMetrics.widthPixels - dp(48))
+            .coerceAtLeast(dp(280))
+        outer.addView(
+            panel,
+            LinearLayout.LayoutParams(panelWidth, ViewGroup.LayoutParams.WRAP_CONTENT)
+        )
+        scrollView.addView(
+            outer,
+            ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+
+        panel.addView(textView(R.string.control_panel_title, 28f, true))
+        panel.addView(textView(R.string.control_panel_description, 16f, false).apply {
+            setPadding(0, dp(8), 0, dp(20))
+        })
+
+        serviceStatus = textView(R.string.control_service_stopped, 18f, true)
+        serviceStatus.setPadding(0, 0, 0, dp(16))
+        panel.addView(serviceStatus)
+
+        val serviceButtons = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        startButton = Button(this).apply {
+            setText(R.string.control_start)
+            setOnClickListener {
+                runMockSpeedTest = false
+                continueStartup()
+            }
+        }
+        stopButton = Button(this).apply {
+            setText(R.string.control_stop)
+            setOnClickListener { stopMascotOverlay() }
+        }
+        serviceButtons.addView(
+            startButton,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(8)
+            }
+        )
+        serviceButtons.addView(
+            stopButton,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(8)
+            }
+        )
+        panel.addView(serviceButtons)
+
+        panel.addView(textView(R.string.control_size_title, 20f, true).apply {
+            setPadding(0, dp(28), 0, dp(4))
+        })
+        sizeLabel = textView(R.string.control_size_value, 16f, false)
+        panel.addView(sizeLabel)
+        sizeSeekBar = SeekBar(this).apply {
+            max = OverlayMascotService.MAX_SIZE_DP - OverlayMascotService.MIN_SIZE_DP
+            progress = selectedSizeDp - OverlayMascotService.MIN_SIZE_DP
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    if (!fromUser) return
+                    selectedSizeDp = OverlayMascotService.MIN_SIZE_DP + progress
+                    updateSizeLabel()
+                }
+
+                override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
+
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                    saveMascotSize()
+                }
+            })
+        }
+        panel.addView(sizeSeekBar)
+
+        panel.addView(textView(R.string.control_theme_title, 20f, true).apply {
+            setPadding(0, dp(24), 0, dp(4))
+        })
+        val themeOptions = RadioGroup(this).apply {
+            orientation = RadioGroup.VERTICAL
+        }
+        val darkThemeButton = RadioButton(this).apply {
+            id = View.generateViewId()
+            setText(R.string.control_theme_dark)
+        }
+        val lightThemeButton = RadioButton(this).apply {
+            id = View.generateViewId()
+            setText(R.string.control_theme_light)
+        }
+        val automaticThemeButton = RadioButton(this).apply {
+            id = View.generateViewId()
+            setText(R.string.control_theme_automatic)
+        }
+        themeOptions.addView(darkThemeButton)
+        themeOptions.addView(lightThemeButton)
+        themeOptions.addView(automaticThemeButton)
+        themeOptions.check(
+            when (selectedTheme) {
+                CharacterTheme.DARK -> darkThemeButton.id
+                CharacterTheme.LIGHT -> lightThemeButton.id
+                CharacterTheme.AUTO -> automaticThemeButton.id
+            }
+        )
+        themeOptions.setOnCheckedChangeListener { _, checkedId ->
+            val theme = when (checkedId) {
+                darkThemeButton.id -> CharacterTheme.DARK
+                lightThemeButton.id -> CharacterTheme.LIGHT
+                automaticThemeButton.id -> CharacterTheme.AUTO
+                else -> return@setOnCheckedChangeListener
+            }
+            if (theme != selectedTheme) saveCharacterTheme(theme)
+        }
+        panel.addView(themeOptions)
+
+        panel.addView(textView(R.string.control_position_title, 20f, true).apply {
+            setPadding(0, dp(24), 0, dp(4))
+        })
+        panel.addView(textView(R.string.control_position_description, 16f, false))
+        panel.addView(Button(this).apply {
+            setText(R.string.control_reset_position)
+            setOnClickListener { resetMascotPosition() }
+        }.apply {
+            val params = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            params.topMargin = dp(8)
+            layoutParams = params
+        })
+
+        updateSizeLabel()
+        return scrollView
+    }
+
+    private fun textView(textRes: Int, textSize: Float, bold: Boolean) =
+        TextView(this).apply {
+            setText(textRes)
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, textSize)
+            if (bold) setTypeface(typeface, android.graphics.Typeface.BOLD)
+        }
+
+    private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
+
+    private fun settingsPreferences() =
+        getSharedPreferences(OverlayMascotService.SETTINGS_PREFS, MODE_PRIVATE)
+
+    private fun updateSizeLabel() {
+        sizeLabel.setText(
+            getString(R.string.control_size_value, selectedSizeDp)
+        )
+    }
+
+    private fun saveMascotSize() {
+        settingsPreferences().edit()
+            .putInt(OverlayMascotService.KEY_SIZE_DP, selectedSizeDp)
+            .apply()
+        if (isOverlayServiceRunning()) {
+            sendServiceCommand(OverlayMascotService.ACTION_SET_SIZE) {
+                putExtra(OverlayMascotService.EXTRA_SIZE_DP, selectedSizeDp)
+            }
+        }
+    }
+
+    private fun saveCharacterTheme(theme: CharacterTheme) {
+        selectedTheme = theme
+        settingsPreferences().edit()
+            .putString(CharacterTheme.KEY, theme.preferenceValue)
+            .apply()
+        if (isOverlayServiceRunning()) {
+            sendServiceCommand(OverlayMascotService.ACTION_SET_THEME) {
+                putExtra(OverlayMascotService.EXTRA_THEME_VALUE, theme.preferenceValue)
+            }
+        }
+        MimiWidgetProvider.refreshWidgets(this)
+    }
+
+    private fun resetMascotPosition() {
+        settingsPreferences().edit()
+            .remove(OverlayMascotService.KEY_POSITION_X_FRACTION)
+            .remove(OverlayMascotService.KEY_POSITION_Y_FRACTION)
+            .apply()
+        if (isOverlayServiceRunning()) {
+            sendServiceCommand(OverlayMascotService.ACTION_RESET_POSITION)
+        }
+        Toast.makeText(this, R.string.control_position_reset, Toast.LENGTH_SHORT).show()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun isOverlayServiceRunning(): Boolean =
+        (getSystemService(ACTIVITY_SERVICE) as ActivityManager)
+            .getRunningServices(Int.MAX_VALUE)
+            .any { it.service.className == OverlayMascotService::class.java.name }
+
+    private fun updateServiceStatus() {
+        val running = isOverlayServiceRunning()
+        serviceStatus.setText(
+            if (running) R.string.control_service_running else R.string.control_service_stopped
+        )
+        startButton.isEnabled = !running
+        stopButton.isEnabled = running
+    }
+
+    private fun stopMascotOverlay() {
+        sendServiceCommand(OverlayMascotService.ACTION_STOP)
+        serviceStatus.setText(R.string.control_service_stopped)
+        startButton.isEnabled = true
+        stopButton.isEnabled = false
+    }
+
+    private fun sendServiceCommand(
+        action: String,
+        configure: Intent.() -> Unit = {}
+    ) {
+        val intent = Intent(this, OverlayMascotService::class.java)
+            .setAction(action)
+            .apply(configure)
+        if (action == OverlayMascotService.ACTION_STOP || isOverlayServiceRunning()) {
+            startService(intent)
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(intent)
+        } else {
+            startService(intent)
+        }
     }
 
     private fun continueStartup() {
@@ -263,7 +530,9 @@ class MainActivity : Activity() {
         } else {
             startService(serviceIntent)
         }
-        finish()
+        serviceStatus.setText(R.string.control_service_running)
+        startButton.isEnabled = false
+        stopButton.isEnabled = true
     }
 
     companion object {

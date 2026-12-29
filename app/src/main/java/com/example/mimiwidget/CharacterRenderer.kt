@@ -11,6 +11,37 @@ import android.graphics.RectF
 import android.graphics.Shader
 import kotlin.math.sin
 
+enum class CharacterTheme(val preferenceValue: String) {
+    DARK("dark"),
+    LIGHT("light"),
+    AUTO("auto");
+
+    fun resolve(context: Context): CharacterTheme {
+        if (this != AUTO) return this
+        val nightMode = context.resources.configuration.uiMode and
+            android.content.res.Configuration.UI_MODE_NIGHT_MASK
+        return if (nightMode == android.content.res.Configuration.UI_MODE_NIGHT_YES) DARK else LIGHT
+    }
+
+    fun lightProgress(context: Context) =
+        if (resolve(context) == LIGHT) 1f else 0f
+
+    companion object {
+        const val KEY = "character_theme"
+
+        fun fromPreference(context: Context): CharacterTheme {
+            val savedValue = context.getSharedPreferences(
+                OverlayMascotService.SETTINGS_PREFS,
+                Context.MODE_PRIVATE
+            ).getString(KEY, DARK.preferenceValue)
+            return entries.firstOrNull { it.preferenceValue == savedValue } ?: DARK
+        }
+
+        fun fromPreferenceValue(value: String?): CharacterTheme =
+            entries.firstOrNull { it.preferenceValue == value } ?: DARK
+    }
+}
+
 enum class Mood(val label: String) {
     CALM("спокойный"),
     HAPPY("рад тебя видеть"),
@@ -41,8 +72,7 @@ object CharacterRenderer {
     }
     private val insetPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF242628.toInt() }
     private val bezelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF111315.toInt() }
-    private val glassPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        shader = LinearGradient(
+    private val darkGlassShader = LinearGradient(
             110f,
             80f,
             420f,
@@ -51,11 +81,16 @@ object CharacterRenderer {
             floatArrayOf(0f, 0.45f, 1f),
             Shader.TileMode.CLAMP
         )
+    private val glassPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        shader = darkGlassShader
     }
     private val glassPath = Path().apply {
         addRoundRect(RectF(82f, 80f, 430f, 432f), 65f, 65f, Path.Direction.CW)
     }
     private val reflectionPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val lightScreenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+    }
     private val edgeHighlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0x38FFFFFF
         style = Paint.Style.STROKE
@@ -67,10 +102,14 @@ object CharacterRenderer {
         cubicTo(123f, 101f, 141f, 91f, 165f, 89f)
         cubicTo(193f, 87f, 218f, 87f, 239f, 88f)
     }
-    fun render(context: Context, mood: Mood): Bitmap {
+    fun render(
+        context: Context,
+        mood: Mood,
+        theme: CharacterTheme = CharacterTheme.fromPreference(context)
+    ): Bitmap {
         val bitmap = Bitmap.createBitmap(SIZE.toInt(), SIZE.toInt(), Bitmap.Config.ARGB_8888)
         bitmap.density = context.resources.displayMetrics.densityDpi
-        draw(Canvas(bitmap), mood)
+        draw(Canvas(bitmap), mood, themeProgress = theme.lightProgress(context))
         return bitmap
     }
 
@@ -83,8 +122,10 @@ object CharacterRenderer {
         reflectionPhase: Float = 0f,
         surpriseLevel: Float = 0f,
         winkLeft: Float = 0f,
-        winkRight: Float = 0f
+        winkRight: Float = 0f,
+        themeProgress: Float = 0f
     ) {
+        val lightAmount = themeProgress.coerceIn(0f, 1f)
         // Front-facing, symmetric housing: no visible side plane or stand.
         canvas.drawRoundRect(
             RectF(43f, 39f, 469f, 473f),
@@ -105,13 +146,17 @@ object CharacterRenderer {
             bezelPaint
         )
         canvas.drawPath(glassPath, glassPaint)
+        if (lightAmount > 0f) {
+            lightScreenPaint.alpha = (255f * lightAmount).toInt()
+            canvas.drawPath(glassPath, lightScreenPaint)
+        }
 
-        drawGlassReflections(canvas, reflectionPhase)
+        drawGlassReflections(canvas, reflectionPhase, lightAmount)
 
-        drawEyes(canvas, mood, blink, gazeX, gazeY, surpriseLevel, winkLeft, winkRight)
+        drawEyes(canvas, mood, blink, gazeX, gazeY, surpriseLevel, winkLeft, winkRight, lightAmount)
     }
 
-    private fun drawGlassReflections(canvas: Canvas, phase: Float) {
+    private fun drawGlassReflections(canvas: Canvas, phase: Float, lightAmount: Float) {
         val movement = (sin(phase * 0.7f) * 0.5f + 0.5f)
         val shimmer = (sin(phase * 1.8f) * 0.5f + 0.5f)
         val x = 128f + movement * 188f
@@ -120,15 +165,24 @@ object CharacterRenderer {
 
         val saveCount = canvas.save()
         canvas.clipPath(glassPath)
+        edgeHighlightPaint.color = blendColor(0x38FFFFFF, 0x22000000, lightAmount)
         canvas.drawPath(edgeHighlightPath, edgeHighlightPaint)
 
-        reflectionPaint.color = Color.argb(alpha, 255, 255, 255)
+        reflectionPaint.color = blendColor(
+            Color.argb(alpha, 255, 255, 255),
+            Color.argb(alpha / 3, 0, 0, 0),
+            lightAmount
+        )
         canvas.save()
         canvas.rotate(-24f, x, y)
         canvas.drawRoundRect(RectF(x - 34f, y - 2.5f, x + 34f, y + 2.5f), 3f, 3f, reflectionPaint)
         canvas.restore()
 
-        reflectionPaint.color = Color.argb(alpha / 3, 210, 230, 240)
+        reflectionPaint.color = blendColor(
+            Color.argb(alpha / 3, 210, 230, 240),
+            Color.argb(alpha / 5, 0, 0, 0),
+            lightAmount
+        )
         canvas.drawOval(RectF(x - 18f, y - 7f, x + 18f, y + 7f), reflectionPaint)
         canvas.restoreToCount(saveCount)
     }
@@ -141,9 +195,10 @@ object CharacterRenderer {
         gazeY: Float,
         surpriseLevel: Float,
         winkLeft: Float,
-        winkRight: Float
+        winkRight: Float,
+        lightAmount: Float
     ) {
-        val white = paint(0xFFF4F4F2.toInt())
+        val eyePaint = paint(blendColor(0xFFF4F4F2.toInt(), Color.BLACK, lightAmount))
         val surprise = surpriseLevel.coerceIn(0f, 1f)
         val baseHeight = when (mood) {
             Mood.HAPPY -> 0.96f
@@ -172,12 +227,23 @@ object CharacterRenderer {
             val right = centerX + eyeWidth / 2f
 
             // Rounded ends retain the capsule shape normally and form a narrow slit during a wink.
-            canvas.drawRoundRect(RectF(left, top, right, bottom), radius, radius, white)
+            canvas.drawRoundRect(RectF(left, top, right, bottom), radius, radius, eyePaint)
         }
     }
 
     private fun paint(color: Int) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         this.color = color
         style = Paint.Style.FILL
+    }
+
+    private fun blendColor(from: Int, to: Int, fraction: Float): Int {
+        val amount = fraction.coerceIn(0f, 1f)
+        fun blendChannel(start: Int, end: Int) = (start + (end - start) * amount).toInt()
+        return Color.argb(
+            blendChannel(Color.alpha(from), Color.alpha(to)),
+            blendChannel(Color.red(from), Color.red(to)),
+            blendChannel(Color.green(from), Color.green(to)),
+            blendChannel(Color.blue(from), Color.blue(to))
+        )
     }
 }

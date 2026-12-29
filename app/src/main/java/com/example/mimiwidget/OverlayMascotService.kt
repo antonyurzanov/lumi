@@ -9,7 +9,10 @@ import android.app.PendingIntent
 import android.app.Service
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
@@ -27,10 +30,15 @@ import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
+import kotlin.math.roundToInt
 
 class OverlayMascotService : Service() {
     private var windowManager: WindowManager? = null
     private var mascotView: FloatingMascotView? = null
+    private var windowLayoutParams: WindowManager.LayoutParams? = null
+    private var mascotSizeDp = DEFAULT_SIZE_DP
+    private var mascotSizePx = 0
+    private var characterTheme = CharacterTheme.DARK
     private var surpriseLevel = 0f
     private var lastSpeedKmh: Float? = null
     private var lastSpeedSampleAt = 0L
@@ -49,6 +57,28 @@ class OverlayMascotService : Service() {
             handler.postDelayed(this, HOME_VISIBILITY_CHECK_INTERVAL_MILLIS)
         }
     }
+    private val systemThemeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (characterTheme != CharacterTheme.AUTO) return
+            mascotView?.setTheme(characterTheme)
+            MimiWidgetProvider.refreshWidgets(this@OverlayMascotService)
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        characterTheme = CharacterTheme.fromPreference(this)
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_CONFIGURATION_CHANGED)
+            addAction(ACTION_UI_MODE_CHANGED)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(systemThemeReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("DEPRECATION")
+            registerReceiver(systemThemeReceiver, filter)
+        }
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
@@ -57,6 +87,24 @@ class OverlayMascotService : Service() {
         }
         if (intent?.action == ACTION_SET_SURPRISE_LEVEL) {
             surpriseLevel = intent.getFloatExtra(EXTRA_SURPRISE_LEVEL, 0f).coerceIn(0f, 1f)
+        }
+        if (intent?.action == ACTION_SET_SIZE) {
+            updateMascotSize(
+                intent.getIntExtra(EXTRA_SIZE_DP, DEFAULT_SIZE_DP)
+                    .coerceIn(MIN_SIZE_DP, MAX_SIZE_DP)
+            )
+        }
+        if (intent?.action == ACTION_RESET_POSITION) {
+            resetMascotPosition()
+        }
+        if (intent?.action == ACTION_SET_THEME) {
+            characterTheme = CharacterTheme.fromPreferenceValue(
+                intent.getStringExtra(EXTRA_THEME_VALUE)
+            )
+            getSharedPreferences(SETTINGS_PREFS, MODE_PRIVATE).edit()
+                .putString(CharacterTheme.KEY, characterTheme.preferenceValue)
+                .apply()
+            mascotView?.setTheme(characterTheme)
         }
         if (intent?.action == ACTION_SET_SPEED_SAMPLE) {
             cancelMockSpeedTest()
@@ -246,7 +294,14 @@ class OverlayMascotService : Service() {
         if (mascotView != null) return
 
         val density = resources.displayMetrics.density
-        val size = (300f * density).toInt()
+        val preferences = getSharedPreferences(SETTINGS_PREFS, MODE_PRIVATE)
+        characterTheme = CharacterTheme.fromPreference(this)
+        mascotSizeDp = preferences.getInt(KEY_SIZE_DP, DEFAULT_SIZE_DP)
+            .coerceIn(MIN_SIZE_DP, MAX_SIZE_DP)
+        mascotSizePx = (mascotSizeDp * density).roundToInt()
+        val size = mascotSizePx
+        val maxX = (resources.displayMetrics.widthPixels - size).coerceAtLeast(0)
+        val maxY = (resources.displayMetrics.heightPixels - size).coerceAtLeast(0)
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         } else {
@@ -263,28 +318,97 @@ class OverlayMascotService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = (resources.displayMetrics.widthPixels - size - 24f * density).toInt().coerceAtLeast(0)
-            y = (120f * density).toInt()
+            x = (if (preferences.contains(KEY_POSITION_X_FRACTION)) {
+                (maxX * preferences.getFloat(KEY_POSITION_X_FRACTION, 1f)).roundToInt()
+            } else {
+                defaultPositionX(maxX, density)
+            }).coerceIn(0, maxX)
+            y = (if (preferences.contains(KEY_POSITION_Y_FRACTION)) {
+                (maxY * preferences.getFloat(KEY_POSITION_Y_FRACTION, 0f)).roundToInt()
+            } else {
+                defaultPositionY(maxY, density)
+            }).coerceIn(0, maxY)
         }
 
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        windowLayoutParams = params
         mascotView = FloatingMascotView(
             this,
             moveWindow = { x, y ->
                 mascotView?.let { view ->
                     runCatching {
-                        params.x = x
-                        params.y = y
-                        windowManager?.updateViewLayout(view, params)
+                        windowLayoutParams?.apply {
+                            this.x = x
+                            this.y = y
+                            windowManager?.updateViewLayout(view, this)
+                        }
                     }
                 }
             },
-            closeMascot = { stopSelf() }
+            persistWindowPosition = ::saveMascotPosition,
+            closeMascot = { stopSelf() },
+            initialTheme = characterTheme
         ).also { view ->
             view.visibility = View.GONE
             view.setWindowLayoutParams(params)
             windowManager?.addView(view, params)
         }
+    }
+
+    private fun updateMascotSize(sizeDp: Int) {
+        mascotSizeDp = sizeDp.coerceIn(MIN_SIZE_DP, MAX_SIZE_DP)
+        getSharedPreferences(SETTINGS_PREFS, MODE_PRIVATE).edit()
+            .putInt(KEY_SIZE_DP, mascotSizeDp)
+            .apply()
+
+        val params = windowLayoutParams ?: return
+        val density = resources.displayMetrics.density
+        val oldMaxX = (resources.displayMetrics.widthPixels - params.width).coerceAtLeast(0)
+        val oldMaxY = (resources.displayMetrics.heightPixels - params.height).coerceAtLeast(0)
+        val xFraction = if (oldMaxX == 0) 1f else params.x.toFloat() / oldMaxX
+        val yFraction = if (oldMaxY == 0) 0f else params.y.toFloat() / oldMaxY
+        mascotSizePx = (mascotSizeDp * density).roundToInt()
+        val maxX = (resources.displayMetrics.widthPixels - mascotSizePx).coerceAtLeast(0)
+        val maxY = (resources.displayMetrics.heightPixels - mascotSizePx).coerceAtLeast(0)
+        params.width = mascotSizePx
+        params.height = mascotSizePx
+        params.x = (maxX * xFraction).roundToInt().coerceIn(0, maxX)
+        params.y = (maxY * yFraction).roundToInt().coerceIn(0, maxY)
+        mascotView?.let { view ->
+            runCatching { windowManager?.updateViewLayout(view, params) }
+        }
+    }
+
+    private fun resetMascotPosition() {
+        getSharedPreferences(SETTINGS_PREFS, MODE_PRIVATE).edit()
+            .remove(KEY_POSITION_X_FRACTION)
+            .remove(KEY_POSITION_Y_FRACTION)
+            .apply()
+
+        val params = windowLayoutParams ?: return
+        val density = resources.displayMetrics.density
+        val maxX = (resources.displayMetrics.widthPixels - params.width).coerceAtLeast(0)
+        val maxY = (resources.displayMetrics.heightPixels - params.height).coerceAtLeast(0)
+        params.x = defaultPositionX(maxX, density)
+        params.y = defaultPositionY(maxY, density)
+        mascotView?.let { view ->
+            runCatching { windowManager?.updateViewLayout(view, params) }
+        }
+    }
+
+    private fun defaultPositionX(maxX: Int, density: Float) =
+        (maxX - 24f * density).roundToInt().coerceIn(0, maxX)
+
+    private fun defaultPositionY(maxY: Int, density: Float) =
+        (120f * density).roundToInt().coerceIn(0, maxY)
+
+    private fun saveMascotPosition(x: Int, y: Int) {
+        val maxX = (resources.displayMetrics.widthPixels - mascotSizePx).coerceAtLeast(1)
+        val maxY = (resources.displayMetrics.heightPixels - mascotSizePx).coerceAtLeast(1)
+        getSharedPreferences(SETTINGS_PREFS, MODE_PRIVATE).edit()
+            .putFloat(KEY_POSITION_X_FRACTION, (x.toFloat() / maxX).coerceIn(0f, 1f))
+            .putFloat(KEY_POSITION_Y_FRACTION, (y.toFloat() / maxY).coerceIn(0f, 1f))
+            .apply()
     }
 
     private fun startHomeVisibilityMonitoring() {
@@ -395,10 +519,12 @@ class OverlayMascotService : Service() {
         handler.removeCallbacks(homeVisibilityCheck)
         cancelMockSpeedTest()
         stopLocationTracking()
+        unregisterReceiver(systemThemeReceiver)
         mascotView?.let { view ->
             runCatching { windowManager?.removeView(view) }
         }
         mascotView = null
+        windowLayoutParams = null
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             stopForeground(STOP_FOREGROUND_REMOVE)
         } else {
@@ -417,6 +543,19 @@ class OverlayMascotService : Service() {
         const val ACTION_SET_SPEED_SAMPLE = "com.example.mimiwidget.action.SET_SPEED_SAMPLE"
         const val EXTRA_SPEED_KMH = "speed_kmh"
         const val ACTION_RUN_MOCK_SPEED_TEST = "com.example.mimiwidget.action.RUN_MOCK_SPEED_TEST"
+        const val ACTION_SET_SIZE = "com.example.mimiwidget.action.SET_SIZE"
+        const val EXTRA_SIZE_DP = "size_dp"
+        const val ACTION_RESET_POSITION = "com.example.mimiwidget.action.RESET_POSITION"
+        const val ACTION_SET_THEME = "com.example.mimiwidget.action.SET_THEME"
+        const val EXTRA_THEME_VALUE = "theme_value"
+        private const val ACTION_UI_MODE_CHANGED = "android.intent.action.UI_MODE_CHANGED"
+        const val SETTINGS_PREFS = "mascot_settings"
+        const val KEY_SIZE_DP = "size_dp"
+        const val KEY_POSITION_X_FRACTION = "position_x_fraction"
+        const val KEY_POSITION_Y_FRACTION = "position_y_fraction"
+        const val DEFAULT_SIZE_DP = 300
+        const val MIN_SIZE_DP = 160
+        const val MAX_SIZE_DP = 320
         private const val CHANNEL_ID = "mimi_overlay"
         private const val NOTIFICATION_ID = 42
         private const val HOME_VISIBILITY_CHECK_INTERVAL_MILLIS = 750L
