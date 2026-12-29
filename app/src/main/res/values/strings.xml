@@ -16,4 +16,16 @@
     <string name="overlay_permission_check_again">Проверить ещё раз</string>
     <string name="overlay_permission_still_missing">Разрешение пока не выдано.</string>
     <string name="overlay_permission_close">Закрыть</string>
+    <string name="usage_access_unavailable_title">Нужно разрешить доступ к использованию приложений</string>
+    <string name="usage_access_unavailable_message">Чтобы показываться только на рабочем столе, Луми проверяет, какое приложение сейчас открыто. Данные не отправляются. Включи для Луми доступ «Статистика использования». Если системный экран недоступен, выполни через ADB:\\n\\n%1$s</string>
+    <string name="usage_access_copy_command">Скопировать ADB-команду</string>
+    <string name="usage_access_command_copied">ADB-команда скопирована</string>
+    <string name="usage_access_open_settings">Проверить ещё раз</string>
+    <string name="location_permission_unavailable_title">Не удалось открыть запрос геолокации</string>
+    <string name="location_permission_unavailable_message">GPS нужен только для реакции на ускорение — маскот может работать и без него. Можно открыть настройки Луми и выдать доступ вручную. Для выдачи через ADB выполни обе команды:\\n\\n%1$s</string>
+    <string name="location_permission_copy_command">Скопировать ADB-команды</string>
+    <string name="location_permission_command_copied">ADB-команды скопированы</string>
+    <string name="location_permission_check_again">Проверить ещё раз</string>
+    <string name="location_permission_continue_without_gps">Продолжить без GPS</string>
+    <string name="location_permission_settings_unavailable">Настройки приложения недоступны. Луми продолжит работать без GPS.</string>
 </resources>

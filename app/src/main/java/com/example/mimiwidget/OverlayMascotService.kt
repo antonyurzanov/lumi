@@ -1,11 +1,14 @@
 package com.example.mimiwidget
 
 import android.Manifest
+import android.app.AppOpsManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.app.usage.UsageEvents
+import android.app.usage.UsageStatsManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
@@ -18,9 +21,11 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.Process
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.Gravity
+import android.view.View
 import android.view.WindowManager
 
 class OverlayMascotService : Service() {
@@ -35,6 +40,15 @@ class OverlayMascotService : Service() {
     private var mockSpeedTestRunning = false
     private val handler = Handler(Looper.getMainLooper())
     private val mockTasks = mutableListOf<Runnable>()
+    private var homePackageName: String? = null
+    private var foregroundPackageName: String? = null
+    private var lastUsageQueryAt = 0L
+    private val homeVisibilityCheck = object : Runnable {
+        override fun run() {
+            updateHomeVisibility()
+            handler.postDelayed(this, HOME_VISIBILITY_CHECK_INTERVAL_MILLIS)
+        }
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
@@ -72,6 +86,7 @@ class OverlayMascotService : Service() {
         }
         showMascot()
         mascotView?.setSurpriseLevel(surpriseLevel)
+        startHomeVisibilityMonitoring()
         if (!mockSpeedTestRunning) startLocationTracking()
         return START_STICKY
     }
@@ -266,8 +281,54 @@ class OverlayMascotService : Service() {
             },
             closeMascot = { stopSelf() }
         ).also { view ->
+            view.visibility = View.GONE
             view.setWindowLayoutParams(params)
             windowManager?.addView(view, params)
+        }
+    }
+
+    private fun startHomeVisibilityMonitoring() {
+        val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        homePackageName = packageManager
+            .resolveActivity(homeIntent, PackageManager.MATCH_DEFAULT_ONLY)
+            ?.activityInfo
+            ?.packageName
+        foregroundPackageName = null
+        lastUsageQueryAt = System.currentTimeMillis() - INITIAL_USAGE_LOOKBACK_MILLIS
+        handler.removeCallbacks(homeVisibilityCheck)
+        homeVisibilityCheck.run()
+    }
+
+    private fun updateHomeVisibility() {
+        val appOps = getSystemService(AppOpsManager::class.java)
+        val hasUsageAccess = appOps.checkOpNoThrow(
+            AppOpsManager.OPSTR_GET_USAGE_STATS,
+            Process.myUid(),
+            packageName
+        ) == AppOpsManager.MODE_ALLOWED
+        val homePackage = homePackageName
+        if (!hasUsageAccess || homePackage == null) {
+            mascotView?.visibility = View.GONE
+            return
+        }
+
+        val now = System.currentTimeMillis()
+        val queryStart = (lastUsageQueryAt - USAGE_QUERY_OVERLAP_MILLIS).coerceAtLeast(0L)
+        try {
+            val events = getSystemService(UsageStatsManager::class.java)
+                .queryEvents(queryStart, now)
+            val event = UsageEvents.Event()
+            while (events.hasNextEvent()) {
+                events.getNextEvent(event)
+                if (event.eventType == UsageEvents.Event.MOVE_TO_FOREGROUND) {
+                    foregroundPackageName = event.packageName
+                }
+            }
+            lastUsageQueryAt = now
+            mascotView?.visibility =
+                if (foregroundPackageName == homePackage) View.VISIBLE else View.GONE
+        } catch (_: SecurityException) {
+            mascotView?.visibility = View.GONE
         }
     }
 
@@ -331,6 +392,7 @@ class OverlayMascotService : Service() {
     }
 
     override fun onDestroy() {
+        handler.removeCallbacks(homeVisibilityCheck)
         cancelMockSpeedTest()
         stopLocationTracking()
         mascotView?.let { view ->
@@ -357,6 +419,9 @@ class OverlayMascotService : Service() {
         const val ACTION_RUN_MOCK_SPEED_TEST = "com.example.mimiwidget.action.RUN_MOCK_SPEED_TEST"
         private const val CHANNEL_ID = "mimi_overlay"
         private const val NOTIFICATION_ID = 42
+        private const val HOME_VISIBILITY_CHECK_INTERVAL_MILLIS = 750L
+        private const val INITIAL_USAGE_LOOKBACK_MILLIS = 24 * 60 * 60 * 1_000L
+        private const val USAGE_QUERY_OVERLAP_MILLIS = 2_000L
         private const val LOCATION_INTERVAL_MILLIS = 1_000L
         private const val MAX_LOCATION_ACCURACY_METERS = 35f
         private const val MIN_LOCATION_INTERVAL_SECONDS = 0.25f
