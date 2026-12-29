@@ -57,11 +57,22 @@ class OverlayMascotService : Service() {
             handler.postDelayed(this, HOME_VISIBILITY_CHECK_INTERVAL_MILLIS)
         }
     }
+    private val restorePositionAfterConfigurationChange = Runnable {
+        restoreSavedPosition()
+    }
     private val systemThemeReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (characterTheme != CharacterTheme.AUTO) return
-            mascotView?.setTheme(characterTheme)
-            MimiWidgetProvider.refreshWidgets(this@OverlayMascotService)
+            if (intent?.action == Intent.ACTION_CONFIGURATION_CHANGED) {
+                handler.removeCallbacks(restorePositionAfterConfigurationChange)
+                handler.postDelayed(
+                    restorePositionAfterConfigurationChange,
+                    CONFIGURATION_POSITION_RESTORE_DELAY_MILLIS
+                )
+            }
+            if (characterTheme == CharacterTheme.AUTO) {
+                mascotView?.setTheme(characterTheme)
+                MimiWidgetProvider.refreshWidgets(this@OverlayMascotService)
+            }
         }
     }
 
@@ -396,6 +407,37 @@ class OverlayMascotService : Service() {
         }
     }
 
+    private fun restoreSavedPosition() {
+        val params = windowLayoutParams ?: return
+        val preferences = getSharedPreferences(SETTINGS_PREFS, MODE_PRIVATE)
+        val density = resources.displayMetrics.density
+        val maxX = (resources.displayMetrics.widthPixels - params.width).coerceAtLeast(0)
+        val maxY = (resources.displayMetrics.heightPixels - params.height).coerceAtLeast(0)
+        val x = (if (preferences.contains(KEY_POSITION_X_FRACTION)) {
+            (maxX * preferences.getFloat(KEY_POSITION_X_FRACTION, 1f)).roundToInt()
+        } else {
+            defaultPositionX(maxX, density)
+        }).coerceIn(0, maxX)
+        val y = (if (preferences.contains(KEY_POSITION_Y_FRACTION)) {
+            (maxY * preferences.getFloat(KEY_POSITION_Y_FRACTION, 0f)).roundToInt()
+        } else {
+            defaultPositionY(maxY, density)
+        }).coerceIn(0, maxY)
+        params.x = x
+        params.y = y
+        mascotView?.let { view ->
+            runCatching { windowManager?.updateViewLayout(view, params) }
+        }
+    }
+
+    private fun setMascotVisible(visible: Boolean) {
+        val view = mascotView ?: return
+        if (visible && view.visibility != View.VISIBLE) {
+            restoreSavedPosition()
+        }
+        view.visibility = if (visible) View.VISIBLE else View.GONE
+    }
+
     private fun defaultPositionX(maxX: Int, density: Float) =
         (maxX - 24f * density).roundToInt().coerceIn(0, maxX)
 
@@ -432,7 +474,7 @@ class OverlayMascotService : Service() {
         ) == AppOpsManager.MODE_ALLOWED
         val homePackage = homePackageName
         if (!hasUsageAccess || homePackage == null) {
-            mascotView?.visibility = View.GONE
+            setMascotVisible(false)
             return
         }
 
@@ -449,10 +491,9 @@ class OverlayMascotService : Service() {
                 }
             }
             lastUsageQueryAt = now
-            mascotView?.visibility =
-                if (foregroundPackageName == homePackage) View.VISIBLE else View.GONE
+            setMascotVisible(foregroundPackageName == homePackage)
         } catch (_: SecurityException) {
-            mascotView?.visibility = View.GONE
+            setMascotVisible(false)
         }
     }
 
@@ -517,6 +558,7 @@ class OverlayMascotService : Service() {
 
     override fun onDestroy() {
         handler.removeCallbacks(homeVisibilityCheck)
+        handler.removeCallbacks(restorePositionAfterConfigurationChange)
         cancelMockSpeedTest()
         stopLocationTracking()
         unregisterReceiver(systemThemeReceiver)
@@ -559,6 +601,7 @@ class OverlayMascotService : Service() {
         private const val CHANNEL_ID = "mimi_overlay"
         private const val NOTIFICATION_ID = 42
         private const val HOME_VISIBILITY_CHECK_INTERVAL_MILLIS = 750L
+        private const val CONFIGURATION_POSITION_RESTORE_DELAY_MILLIS = 350L
         private const val INITIAL_USAGE_LOOKBACK_MILLIS = 24 * 60 * 60 * 1_000L
         private const val USAGE_QUERY_OVERLAP_MILLIS = 2_000L
         private const val LOCATION_INTERVAL_MILLIS = 1_000L
