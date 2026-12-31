@@ -92,10 +92,21 @@ class OverlayMascotService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val preferences = getSharedPreferences(SETTINGS_PREFS, MODE_PRIVATE)
         if (intent?.action == ACTION_STOP) {
+            preferences.edit().remove(KEY_BOOT_AUTOSTART_ACTIVE).apply()
             stopSelf()
             return START_NOT_STICKY
         }
+        if (intent?.getBooleanExtra(EXTRA_STARTED_FROM_BOOT, false) == true) {
+            preferences.edit().putBoolean(KEY_BOOT_AUTOSTART_ACTIVE, true).apply()
+        } else if (
+            intent != null &&
+            (intent.action == null || intent.action == ACTION_ENABLE_LOCATION_TRACKING)
+        ) {
+            preferences.edit().remove(KEY_BOOT_AUTOSTART_ACTIVE).apply()
+        }
+        val startedFromBoot = preferences.getBoolean(KEY_BOOT_AUTOSTART_ACTIVE, false)
         if (intent?.action == ACTION_SET_SURPRISE_LEVEL) {
             surpriseLevel = intent.getFloatExtra(EXTRA_SURPRISE_LEVEL, 0f).coerceIn(0f, 1f)
         }
@@ -132,9 +143,17 @@ class OverlayMascotService : Service() {
         val notification = buildNotification()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             val serviceTypes = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or
-                if (hasFineLocationPermission()) ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else 0
+                if (hasFineLocationPermission() && !startedFromBoot) {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+                } else {
+                    0
+                }
             startForeground(NOTIFICATION_ID, notification, serviceTypes)
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && hasFineLocationPermission()) {
+        } else if (
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            hasFineLocationPermission() &&
+            !startedFromBoot
+        ) {
             startForeground(
                 NOTIFICATION_ID,
                 notification,
@@ -146,7 +165,7 @@ class OverlayMascotService : Service() {
         showMascot()
         mascotView?.setSurpriseLevel(surpriseLevel)
         startHomeVisibilityMonitoring()
-        if (!mockSpeedTestRunning) startLocationTracking()
+        if (!mockSpeedTestRunning && !startedFromBoot) startLocationTracking()
         return START_STICKY
     }
 
@@ -590,9 +609,14 @@ class OverlayMascotService : Service() {
         const val ACTION_RESET_POSITION = "com.example.mimiwidget.action.RESET_POSITION"
         const val ACTION_SET_THEME = "com.example.mimiwidget.action.SET_THEME"
         const val EXTRA_THEME_VALUE = "theme_value"
+        const val ACTION_ENABLE_LOCATION_TRACKING =
+            "com.example.mimiwidget.action.ENABLE_LOCATION_TRACKING"
+        const val EXTRA_STARTED_FROM_BOOT = "com.example.mimiwidget.extra.STARTED_FROM_BOOT"
         private const val ACTION_UI_MODE_CHANGED = "android.intent.action.UI_MODE_CHANGED"
         const val SETTINGS_PREFS = "mascot_settings"
         const val KEY_SIZE_DP = "size_dp"
+        const val KEY_AUTO_START = "auto_start"
+        const val KEY_BOOT_AUTOSTART_ACTIVE = "boot_autostart_active"
         const val KEY_POSITION_X_FRACTION = "position_x_fraction"
         const val KEY_POSITION_Y_FRACTION = "position_y_fraction"
         const val DEFAULT_SIZE_DP = 300

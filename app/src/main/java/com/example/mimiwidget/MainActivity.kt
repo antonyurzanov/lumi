@@ -19,6 +19,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
@@ -71,7 +72,18 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        if (::serviceStatus.isInitialized) updateServiceStatus()
+        if (::serviceStatus.isInitialized) {
+            updateServiceStatus()
+            if (
+                isOverlayServiceRunning() &&
+                settingsPreferences().getBoolean(
+                    OverlayMascotService.KEY_BOOT_AUTOSTART_ACTIVE,
+                    false
+                )
+            ) {
+                sendServiceCommand(OverlayMascotService.ACTION_ENABLE_LOCATION_TRACKING)
+            }
+        }
     }
 
     private fun createControlPanel(): View {
@@ -136,6 +148,25 @@ class MainActivity : Activity() {
             }
         )
         panel.addView(serviceButtons)
+
+        panel.addView(textView(R.string.control_autostart_title, 20f, true).apply {
+            setPadding(0, dp(24), 0, dp(4))
+        })
+        panel.addView(CheckBox(this).apply {
+            setText(R.string.control_autostart)
+            isChecked = settingsPreferences().getBoolean(
+                OverlayMascotService.KEY_AUTO_START,
+                false
+            )
+            setOnCheckedChangeListener { _, isChecked ->
+                settingsPreferences().edit()
+                    .putBoolean(OverlayMascotService.KEY_AUTO_START, isChecked)
+                    .apply()
+            }
+        })
+        panel.addView(textView(R.string.control_autostart_description, 14f, false).apply {
+            setPadding(dp(4), 0, dp(4), 0)
+        })
 
         panel.addView(textView(R.string.control_size_title, 20f, true).apply {
             setPadding(0, dp(28), 0, dp(4))

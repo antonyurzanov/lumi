@@ -34,6 +34,9 @@
     <string name="control_service_stopped">Маскот остановлен</string>
     <string name="control_start">Запустить</string>
     <string name="control_stop">Остановить</string>
+    <string name="control_autostart_title">Автозапуск</string>
+    <string name="control_autostart">Запускать Луми при включении устройства</string>
+    <string name="control_autostart_description">После перезагрузки Луми запустится, если разрешены показ поверх других приложений и доступ к статистике использования. GPS-реакция включится при следующем открытии приложения.</string>
     <string name="control_size_title">Размер</string>
     <string name="control_size_value">%1$d dp</string>
     <string name="control_theme_title">Тема маскота</string>
